@@ -49,18 +49,17 @@ async function instrument(context, fault = '') {
         }
       };
     }
-    if (fault === 'blocked') {
+    if (fault === 'no-webgl') {
+      const nativeContext = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function (type, ...args) {
+        return type.startsWith('webgl') ? null : nativeContext.call(this, type, ...args);
+      };
+    } else if (fault === 'blocked') {
       Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('Test', 'SecurityError'); } });
     } else if (fault === 'quota') {
       Storage.prototype.setItem = () => { throw new DOMException('Test', 'QuotaExceededError'); };
     } else if (fault) {
       localStorage.setItem('percent-harbour-v1', fault === 'corrupt' ? '{invalid' : '{"version":0,"sound":false,"completed":99}');
-    } else {
-      let seed = 38;
-      Math.random = () => {
-        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-        return seed / 4294967296;
-      };
     }
   }, fault);
 }
@@ -80,7 +79,18 @@ async function load(context, fault = '') {
   assert.ok((await response.body()).equals(html), 'served HTML differs from tested artifact');
   await page.locator('#start').waitFor();
   assert.equal(await page.evaluate(() => window.audioProbe.created), 0);
+  if (!fault) await reseed(page);
   return { page, requests, errors };
+}
+
+async function reseed(page) {
+  await page.evaluate(() => {
+    let seed = 38;
+    Math.random = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+  });
 }
 
 async function visibleTargets(page, pairs) {
@@ -151,6 +161,57 @@ async function selectCorrect(page, touch, checkNeutral = false) {
   return answer;
 }
 
+async function scenePoints(page) {
+  await page.locator('#world-cargo').waitFor({ state: 'visible' });
+  return page.evaluate(async () => {
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const cargo = document.querySelector('#world-cargo').getBoundingClientRect();
+    const target = document.querySelector('#world-target').getBoundingClientRect();
+    return {
+      pickup: { x: cargo.x + cargo.width / 2, y: cargo.bottom + 8 },
+      landing: { x: target.x + target.width / 2, y: target.top - 15 }
+    };
+  });
+}
+
+async function operate(page, touch, { keyboard = false, scene = false } = {}) {
+  const action = page.locator('#cargo-action');
+  const forward = page.locator(selectors.forward);
+  assert.equal(await forward.isVisible(), false);
+  assert.equal(await forward.isEnabled(), false);
+  const initial = await page.locator('.amount').textContent();
+  const total = initial.match(/已搬 0 \/ (\d+) 株/);
+  let moved = 0;
+  while (await action.isVisible()) {
+    assert.ok(moved < 3);
+    if (scene) {
+      const { pickup, landing } = await scenePoints(page);
+      await page.touchscreen.tap(pickup.x, pickup.y);
+      assert.match(await action.textContent(), /接到|放到/);
+      await page.touchscreen.tap(landing.x, landing.y);
+    } else if (keyboard) {
+      await action.press('Enter');
+      assert.equal(await forward.isVisible(), false);
+      await page.keyboard.press('Enter');
+    } else {
+      await click(page, '#cargo-action', touch);
+      assert.equal(await forward.isVisible(), false);
+      await click(page, '#cargo-action', touch);
+    }
+    moved++;
+  }
+  assert.equal(await forward.isVisible(), true);
+  assert.equal(await forward.isEnabled(), true);
+  assert.match(await page.locator('.interaction').textContent(), /現場操作完成/);
+  if (total) {
+    assert.ok(moved === 2 || moved === 3);
+    const reported = await page.locator('.amount').textContent();
+    assert.equal(reported, '已搬 ' + total[1] + ' / ' + total[1] + ' 株 · ' + moved + ' / ' + moved + ' 盤');
+  } else {
+    assert.equal(moved, 1);
+  }
+}
+
 async function round(page, touch, options = {}) {
   const positions = new Set();
   for (let i = 0; i < 11; i++) {
@@ -187,8 +248,13 @@ async function round(page, touch, options = {}) {
     }
     if (options.keyboard) await page.locator(selectors.submit).press('Enter');
     else await click(page, selectors.submit, touch);
-    assert.match(await page.locator('.feedback').textContent(), /任務完成/);
-    if (options.evidence && (i === 0 || i === 10)) await screenshot(page, i === 0 ? 'ipad-grid.png' : 'ipad-application.png');
+    assert.match(await page.locator('.feedback').textContent(), /計算正確/);
+    if (options.evidence && [0, 3, 10].includes(i)) {
+      await page.locator('#world-cargo').waitFor({ state: 'visible' });
+      await screenshot(page, { 0: 'ipad-grid.png', 3: 'ipad-crate.png', 10: 'ipad-application.png' }[i]);
+      await visibleTargets(page, ['#cargo-action', '#orbit-left', '#orbit-right']);
+    }
+    await operate(page, touch, { keyboard: options.keyboard, scene: options.scene });
     if (options.keyboard) await page.keyboard.press('Enter');
     else await click(page, selectors.forward, touch);
   }
@@ -220,6 +286,7 @@ async function screenshotsBeforeChoices(page) {
     }
     await selectCorrect(page, true, true);
     await click(page, selectors.submit, true);
+    await operate(page, true);
     await click(page, selectors.forward, true);
   }
   assert.equal(seen.size, 3);
@@ -248,6 +315,65 @@ async function touchDrag(browser) {
   await dispatch('touchMove', point(.99, .99));
   await dispatch('touchEnd');
   assert.equal(await page.locator(selectors.cells).textContent(), '100');
+  assert.deepEqual(errors, []);
+  await context.close();
+}
+
+async function worldDrag(browser) {
+  const context = await browser.newContext(touchOptions);
+  const { page, errors } = await load(context);
+  const canvas = page.locator('#harbour-3d');
+  assert.equal(await canvas.isVisible(), true);
+  const before = await canvas.screenshot();
+  await click(page, '#orbit-right', true);
+  const rotated = await canvas.screenshot();
+  assert.ok(!before.equals(rotated), '3D orbit must change scene pixels');
+  await click(page, '#start', true);
+  const session = await context.newCDPSession(page);
+  const dispatch = (type, point) => session.send('Input.dispatchTouchEvent', {
+    type, touchPoints: point ? [{ x: Math.round(point.x), y: Math.round(point.y) }] : []
+  });
+  const covered = new Set();
+  for (let i = 0; i < 11; i++) {
+    await selectCorrect(page, true);
+    await click(page, selectors.submit, true);
+    const initial = await page.locator('.amount').textContent();
+    assert.equal(await page.locator(selectors.forward).isEnabled(), false);
+    while (await page.locator('#cargo-action').isVisible()) {
+      const { pickup, landing } = await scenePoints(page);
+      if (i === 0) {
+        const stop = { x: pickup.x - 35, y: pickup.y + 24 };
+        await dispatch('touchStart', pickup);
+        await dispatch('touchMove', stop);
+        await dispatch('touchCancel');
+        await page.getByText(/物件已回到起點/).waitFor();
+        assert.equal(await page.locator('.amount').textContent(), initial);
+        await dispatch('touchStart', pickup);
+        await dispatch('touchMove', stop);
+        await dispatch('touchEnd');
+        await page.getByText(/物件已回到起點/).waitFor();
+        assert.equal(await page.locator('.amount').textContent(), initial);
+      }
+      const fresh = await scenePoints(page);
+      await dispatch('touchStart', fresh.pickup);
+      const action = page.getByRole('button', { name: /^(接到|放到)/ });
+      await action.waitFor({ timeout: 2500 }).catch(async error => {
+        error.message += ' (task ' + (i + 1) + ', ' + JSON.stringify(fresh) + ')';
+        await screenshot(page, 'drag-debug.png');
+        throw error;
+      });
+      await dispatch('touchMove', { x: (fresh.pickup.x + landing.x) / 2, y: (fresh.pickup.y + landing.y) / 2 });
+      await dispatch('touchMove', landing);
+      await dispatch('touchEnd');
+      assert.notEqual(await page.locator('.amount').textContent(), initial);
+    }
+    covered.add((await page.locator('.taskbar span').first().textContent()));
+    assert.equal(await page.evaluate(() => scrollY), 0);
+    assert.equal(await page.locator(selectors.forward).isEnabled(), true);
+    await click(page, selectors.forward, true);
+  }
+  assert.equal(covered.size, 3);
+  assert.match(await page.locator('#panel').textContent(), /海港花園重開了/);
   assert.deepEqual(errors, []);
   await context.close();
 }
@@ -282,7 +408,8 @@ try {
   await page.evaluate(() => window.dispatchEvent(new Event('blur')));
   assert.equal(await page.locator('#modal').isVisible(), true);
   await click(page, '#close-modal');
-  assert.equal(await page.locator(selectors.forward).isVisible(), true);
+  assert.equal(await page.locator('#cargo-action').isVisible(), true);
+  await operate(page, false);
   assert.deepEqual(requests, [url]);
   assert.deepEqual(errors, []);
   await desktop.close();
@@ -295,8 +422,10 @@ try {
   await click(web.page, '#start', true);
   await web.page.waitForFunction(() => audioProbe.context?.state === 'running');
   await visibleTargets(web.page, ['#pause', '[data-step="1"]', '[data-step="-10"]', selectors.submit, '#hint']);
-  await round(web.page, true, { evidence: true, wrong: true, checkNeutral: true });
+  assert.equal(await web.page.locator('#harbour-3d').isVisible(), true);
+  await round(web.page, true, { evidence: true, wrong: true, checkNeutral: true, scene: true });
   await checkAudio(web.page, true);
+  await reseed(web.page);
   await click(web.page, '#again', true);
   await screenshotsBeforeChoices(web.page);
   await click(web.page, '#again', true);
@@ -309,10 +438,22 @@ try {
   assert.deepEqual(web.requests, [url]);
   assert.deepEqual(web.errors, []);
   await tablet.close();
-  console.log('PASS WebKit ' + kit.version() + ': 1024×768 iPad-size touch, trusted first-tap audio, two full rounds, screenshots for 3 neutral positions, rotation pause/continue');
+  console.log('PASS WebKit ' + kit.version() + ': 1024×768 iPad-size touch, trusted first-tap audio, two full rounds (one by tapping each 3D object and target), screenshots for 3 neutral positions, rotation pause/continue');
 
   await touchDrag(chrome);
-  console.log('PASS Chromium CDP touch: drag, quick reverse, cancellation restores input, boundaries, no scroll');
+  console.log('PASS Chromium CDP touch: grid drag, quick reverse, cancellation restores input, boundaries, no scroll');
+  await worldDrag(chrome);
+  console.log('PASS Chromium CDP 3D: actual orbit changes pixels; full run with spatial drags; missed drops and pointercancel preserved progress');
+
+  const fallback = await kit.newContext(touchOptions);
+  const fallbackTest = await load(fallback, 'no-webgl');
+  assert.equal(await fallbackTest.page.locator('#harbour-3d').isVisible(), false);
+  assert.equal(await fallbackTest.page.locator('#harbour').isVisible(), true);
+  await click(fallbackTest.page, '#start', true);
+  await round(fallbackTest.page, true);
+  assert.deepEqual(fallbackTest.errors, []);
+  await fallback.close();
+  console.log('PASS WebKit with WebGL unavailable: fallback controls complete all 11 tasks');
 
   for (const fault of ['blocked', 'quota', 'corrupt', 'legacy']) {
     const context = await kit.newContext({ viewport: { width: 1024, height: 768 } });

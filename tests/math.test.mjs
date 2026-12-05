@@ -4,7 +4,7 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 
 const file = new URL('../src/math.js', import.meta.url);
-const { pools, assemble } = runInNewContext(readFileSync(file, 'utf8') + '\n({ pools, assemble })');
+const { pools, assemble, planOperation } = runInNewContext(readFileSync(file, 'utf8') + '\n({ pools, assemble, planOperation })');
 const tasks = pools.flat(2);
 
 function ratio(label) {
@@ -78,4 +78,22 @@ test('assembly covers all objectives and answer positions over 1000 seeded round
     items.slice(3).forEach((item, index) => positions[index].add(item.choices.indexOf(item.answer)));
   }
   positions.forEach(seen => assert.deepEqual([...seen].sort(), [0, 1, 2]));
+});
+
+test('3D cargo preserves the exact result, units and direction for every available task', () => {
+  for (const task of tasks) {
+    const job = planOperation(task);
+    assert.equal(job.moved, 0);
+    if (task.stage < 2) {
+      assert.deepEqual([...job.items], [task.answer]);
+      continue;
+    }
+    const expected = task.kind === 'rate' ? task.part : task.kind === 'part' ?
+      task.answer : Math.abs(task.answer - task.whole);
+    assert.equal(job.total, expected);
+    assert.equal(job.items.reduce((sum, n) => sum + n, 0), expected);
+    assert.ok(job.items.every(n => Number.isInteger(n) && n >= 1));
+    assert.ok([2, 3].includes(job.items.length));
+    assert.equal(job.outbound, task.kind !== 'increase');
+  }
 });
