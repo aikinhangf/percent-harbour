@@ -21,7 +21,14 @@
     <div class="frame">
       <section id="scene" class="scene" aria-label="海港花園">
         <canvas id="harbour" width="900" height="960" aria-hidden="true"></canvas>
-        <div class="scene-top"><span></span> 海港復育區</div>
+        <canvas id="harbour-3d" tabindex="0" aria-label="3D 海港。拖空地或用方向鍵轉動視角。" hidden></canvas>
+        <div id="world-cargo" class="world-label cargo-label" aria-hidden="true" hidden></div>
+        <div id="world-target" class="world-label target-label" aria-hidden="true" hidden></div>
+        <div class="scene-view" id="scene-view" hidden>
+          <button id="orbit-left" type="button" aria-label="向左轉動海港">↺</button>
+          <button id="orbit-right" type="button" aria-label="向右轉動海港">↻</button>
+        </div>
+        <div class="scene-top" id="scene-mode"><span></span> 海港復育區</div>
         <div class="scene-bottom" id="scene-status">
           <span class="scene-caption">海港地圖</span>
           <div class="stations" id="stations"></div>

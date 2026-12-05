@@ -101,3 +101,19 @@ function assemble(random = Math.random) {
     return task.choices ? { ...task, choices: shuffle(task.choices, random) } : task;
   }));
 }
+
+function planOperation(task) {
+  if (task.stage === 0) {
+    return { items: [task.answer], object: '閥門', target: '水管接口', title: '裝上閥門', verb: '接到', moved: 0 };
+  }
+  if (task.stage === 1) {
+    return { items: [task.answer], object: '種子箱', target: '碼頭貨區', title: '把種子箱送到碼頭', verb: '放到', moved: 0 };
+  }
+  const outbound = task.kind !== 'increase';
+  const batches = task.part >= 30 ? 3 : 2;
+  const base = Math.floor(task.part / batches);
+  const items = Array.from({ length: batches }, (_, i) => base + (i < task.part % batches ? 1 : 0));
+  return { items, total: task.part, object: '花苗盤', target: outbound ? '裝船區' : '種植區',
+    title: outbound ? '把花苗運到裝船區' : '把新花苗放入種植區',
+    verb: '放到', outbound, moved: 0, quantity: 0 };
+}

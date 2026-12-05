@@ -69,6 +69,9 @@ let feedback = null;
 let hinted = false;
 let drag = null;
 let finishedStages = 0;
+let operation = null;
+let world = null;
+const map = { cells: 0, watered: false, crates: 0, plants: 6 };
 let returnFocus = null;
 let pauseReason = '';
 const portrait = matchMedia('(orientation: portrait)');
@@ -89,7 +92,8 @@ function renderScene() {
       '<b>' + (i + 1) + ' · ' + name + '</b><small>' +
       (done ? '已完成' : i === active ? '進行中' : '待復育') + '</small></div>';
   }).join('');
-  drawHarbour(active, finishedStages);
+  if (world) world.update({ stage: active, ...map });
+  else drawHarbour(active, finishedStages);
 }
 
 function format(value, unit = '') {
@@ -103,7 +107,7 @@ function button(id, label, primary = false, attributes = '') {
 
 function home() {
   panel.innerHTML = '<p class="eyebrow">小六數學 · 百分數</p><h1>百分數海港</h1>' +
-    '<p class="deck">復育一座海邊花園。從接通灌溉開始，把種子和花苗送到需要的地方。</p>' +
+    '<p class="deck">算出正確數量後，親手裝上閥門、運送種子，再調配花苗。</p>' +
     '<ol class="home-list">' + stations.map(({ action }, i) => '<li><b>0' + (i + 1) + '</b>' + action + '</li>').join('') +
     '</ol><div class="controls">' + button('start', '開始復育', true) + '</div>' +
     '<p class="footnote">3 個地點 · 11 項任務 · 無倒數' +
@@ -122,7 +126,7 @@ function results() {
   $('#again').addEventListener('click', start);
   $('#home').addEventListener('click', () => {
     screen = 'home';
-    finishedStages = 0;
+    resetHarbour();
     render();
     $('#start').focus({ preventScroll: true });
   });
@@ -136,7 +140,7 @@ function gridMarkup() {
     '<div class="adjust">' + [-10, 10, -1, 1].map(value => '<button type="button" data-step="' + value +
       '" aria-label="' + (value > 0 ? '增加 ' : '減少 ') + Math.abs(value) + ' 格">' +
       (value > 0 ? '+' : '−') + Math.abs(value) + '</button>').join('') +
-    '</div><p class="scale-note">橫掃或輕觸百格板。每行 10 格。</p></div></div>';
+    '</div><p class="scale-note">輕觸或拖動百格板。每行 10 格。</p></div></div>';
 }
 
 function choicesMarkup(task) {
@@ -164,22 +168,130 @@ function explanatoryBar(task) {
     '<span class="change" style="width:' + extra + '%"></span></div><p class="bar-key">' + key + '</p>';
 }
 
+function operationDone() {
+  return operation !== null && operation.moved === operation.items.length;
+}
+
+function amountLabel() {
+  if (operation.total) return '已搬 ' + operation.quantity + ' / ' + operation.total +
+    ' 株 · ' + operation.moved + ' / ' + operation.items.length + ' 盤';
+  if (!operationDone()) return current().stage === 0 ?
+    '設定為 ' + operation.items[0] + ' / 100 格' : '箱上標籤 ' + operation.items[0];
+  return current().stage === 0 ? '已接通 ' + operation.items[0] + ' / 100 格' : '已送達 ' + operation.items[0] + ' 種子箱';
+}
+
+function operationMarkup() {
+  const { object, title, target, verb, picked, missed } = operation;
+  const done = operationDone();
+  const direction = world ? '拖動' + object + '到海港裏的光框，也可先輕觸物件，再輕觸光框。' :
+    '依次拿起和放置' + object + '，完成運送。';
+  const instruction = done ? '現場操作完成。' : picked ? '把' + object + verb + target + '。' :
+    missed ? '還未放到光框。物件已回到起點，可以再試。' : direction;
+  return '<section class="interaction" aria-label="現場操作"><h3>' + title +
+    '</h3><p>' + instruction + '</p><p class="amount" aria-live="polite">' + amountLabel() + '</p>' +
+    (done ? '' : '<div class="controls">' + button('cargo-action',
+      picked ? verb + target : '拿起' + object, true) + '</div>') + '</section>';
+}
+
+function refreshOperation() {
+  const task = current();
+  const item = operation.items[operation.moved];
+  const label = task.stage === 0 ? format(item, '格') : format(item, task.stage === 2 ? '株' : '');
+  world?.setJob({
+    stage: task.stage, label: operationDone() ? '' : label, destination: operation.target, outbound: operation.outbound
+  });
+}
+
+function operateWithButtons() {
+  if (modal.open || !operation || operationDone()) return;
+  if (world) world[operation.picked ? 'drop' : 'pick']();
+  else handleHarbourAction(operation.picked ? 'drop' : 'pick');
+}
+
+function handleHarbourAction(action, value) {
+  if (modal.open || screen !== 'game') return;
+  const task = current();
+  if (action === 'grid') {
+    if (!feedback && task.kind === 'grid') updateGrid(value);
+    return;
+  }
+  if (!feedback?.correct || operationDone()) return;
+  const fromButton = document.activeElement === $('#cargo-action');
+  if (action === 'pick') {
+    operation.picked = true;
+    operation.missed = false;
+  } else if (action === 'miss') {
+    operation.picked = false;
+    operation.missed = true;
+  } else if (action === 'drop' && operation.picked) {
+    if (task.stage === 0) map.watered = true;
+    if (task.stage === 1) map.crates++;
+    if (task.stage === 2) {
+      operation.quantity += operation.items[operation.moved];
+      map.plants = Math.round(32 * (operation.outbound ?
+        (task.whole - operation.quantity) / task.whole :
+        (task.whole + operation.quantity) / task.answer));
+    }
+    operation.moved++;
+    operation.picked = false;
+    operation.missed = false;
+    if (operationDone() && run[index + 1]?.stage !== task.stage) finishedStages = task.stage + 1;
+    playSound(true);
+    refreshOperation();
+    renderScene();
+  }
+  game();
+  if (operationDone()) $('#continue').focus({ preventScroll: true });
+  else if (fromButton) $('#cargo-action').focus({ preventScroll: true });
+}
+
+function setupHarbour() {
+  const canvas = $('#harbour-3d');
+  const flat = $('#harbour');
+  const controls = $('#scene-view');
+  const labels = { cargo: $('#world-cargo'), target: $('#world-target') };
+  try {
+    canvas.hidden = false;
+    world = Harbour3D.mountHarbour(canvas, labels, handleHarbourAction);
+    flat.hidden = true;
+    controls.hidden = false;
+    $('#scene-mode').lastChild.textContent = ' 3D 海港 · 拖動轉視角';
+  } catch {
+    canvas.hidden = true;
+  }
+  canvas.addEventListener('webglcontextlost', event => {
+    event.preventDefault();
+    world = null;
+    canvas.hidden = true;
+    flat.hidden = false;
+    controls.hidden = true;
+    labels.cargo.hidden = true;
+    labels.target.hidden = true;
+    $('#scene-mode').lastChild.textContent = ' 海港復育區';
+    render();
+  });
+  $('#orbit-left').addEventListener('click', () => world?.rotate(-.25));
+  $('#orbit-right').addEventListener('click', () => world?.rotate(.25));
+}
+
 function game() {
   const task = current();
   panel.innerHTML = '<div class="taskbar"><span>' + stations[task.stage].name + '</span><span>任務 ' +
     (index + 1) + ' / ' + run.length + '</span></div><div class="progress" aria-hidden="true">' +
-    run.map((_, i) => '<i class="' + (i < index || (i === index && feedback?.correct) ? 'done' : i === index ? 'active' : '') + '"></i>').join('') +
+    run.map((_, i) => '<i class="' + (i < index || (i === index && operationDone()) ? 'done' : i === index ? 'active' : '') + '"></i>').join('') +
     '</div><h2>' + stations[task.stage].tool + '</h2><p class="prompt">' + task.prompt + '</p>' +
-    (task.kind === 'grid' ? gridMarkup() : choicesMarkup(task)) +
+    (feedback?.correct ? '' : task.kind === 'grid' ? gridMarkup() : choicesMarkup(task)) +
     (feedback ? '<div class="feedback' + (feedback.correct ? '' : ' wrong') + '" role="status"><b>' +
-      (feedback.correct ? '任務完成' : '再試一次') + '</b><p>' +
+      (feedback.correct ? '計算正確' : '再試一次') + '</b><p>' +
       (feedback.correct ? task.explain : '剛才選了 ' + format(feedback.value, task.unit) + '。' + task.hint) +
-      '</p>' + (feedback.correct ? explanatoryBar(task) : '') + '</div>' :
+      '</p>' + (feedback.correct ? explanatoryBar(task) : '') + '</div>' +
+      (feedback.correct ? operationMarkup() : '') :
       '<div id="hint-box" class="feedback" role="status"' + (hinted ? '' : ' hidden') + '>' +
       (hinted ? task.hint : '') + '</div>') +
-    '<div class="controls task-controls">' +
-    (feedback ? button('continue', feedback.correct ? (index === run.length - 1 ? '查看成果' : '下一項任務') : '繼續調整', true) :
-      button('submit', task.kind === 'grid' ? '接通灌溉' : task.stage === 1 ? '貼上標籤' : '確認調配', true,
+    '<div class="controls task-controls"' + (feedback?.correct && !operationDone() ? ' hidden' : '') + '>' +
+    (feedback ? button('continue', feedback.correct ? (index === run.length - 1 ? '查看成果' : '下一項任務') : '繼續調整', true,
+      feedback.correct && !operationDone() ? 'disabled' : '') :
+      button('submit', task.kind === 'grid' ? '核對格數' : task.stage === 1 ? '核對標籤' : '確認調配', true,
         task.choices && optionIndex < 0 ? 'disabled' : '') + button('hint', '提示', false, hinted ? 'disabled' : '')) + '</div>';
 
   if (feedback) {
@@ -190,6 +302,7 @@ function game() {
       slider.setAttribute('aria-disabled', 'true');
     }
     $('#continue').addEventListener('click', next);
+    $('#cargo-action')?.addEventListener('click', operateWithButtons);
     return;
   }
 
@@ -223,6 +336,8 @@ function updateGrid(count) {
   const grid = $('.grid');
   grid.setAttribute('aria-valuenow', String(gridCount));
   $('#cells').textContent = gridCount;
+  map.cells = gridCount;
+  world?.setCells(gridCount);
   [...grid.children].forEach((cell, i) => cell.classList.toggle('filled', i < gridCount));
 }
 
@@ -277,7 +392,18 @@ function selectOption(i) {
   $('#submit').disabled = false;
 }
 
+function resetHarbour() {
+  finishedStages = 0;
+  Object.assign(map, { cells: 0, watered: false, crates: 0, plants: 6 });
+}
+
 function resetTask() {
+  if (current().kind === 'grid') {
+    map.cells = 0;
+    map.watered = false;
+  }
+  operation = null;
+  world?.setJob(null);
   gridCount = 0;
   optionIndex = -1;
   attempts = 0;
@@ -290,7 +416,7 @@ function start() {
   run = assemble();
   index = 0;
   clean = [0, 0, 0];
-  finishedStages = 0;
+  resetHarbour();
   resetTask();
   screen = 'game';
   render();
@@ -308,20 +434,26 @@ function submit() {
   attempts++;
   feedback = { value, correct };
   playSound(correct);
-  const nextTask = run[index + 1];
-  if (correct && nextTask?.stage !== task.stage) {
-    finishedStages = task.stage + 1;
-    renderScene();
+  if (correct) {
+    operation = planOperation(task);
+    if (task.stage === 2) {
+      map.plants = operation.outbound ? 32 : Math.round(32 * task.whole / task.answer);
+      renderScene();
+    }
+    refreshOperation();
   }
   game();
-  $('#continue').focus({ preventScroll: false });
+  (correct ? $('#cargo-action') : $('#continue')).focus({ preventScroll: !portrait.matches });
+  if (correct && world && portrait.matches) $('#scene').scrollIntoView({ block: 'nearest' });
 }
 
 function next() {
-  if (modal.open || !feedback) return;
+  if (modal.open || !feedback || (feedback.correct && !operationDone())) return;
   if (feedback.correct) {
     if (index === run.length - 1) {
       screen = 'results';
+      operation = null;
+      world?.setJob(null);
       prefs.completed++;
       prefs.best = Math.max(prefs.best, clean.reduce((sum, count) => sum + count, 0));
       savePreferences();
@@ -354,6 +486,7 @@ function closeModal() {
 function showPause(reason) {
   if (screen !== 'game' || modal.open) return;
   cancelDrag();
+  world?.cancel();
   pauseReason = reason;
   const body = reason === 'portrait' ?
     '把 iPad 轉到橫向，可以同時看到地圖和任務。也可繼續用直向遊玩。' :
@@ -363,9 +496,11 @@ function showPause(reason) {
 
 function help() {
   cancelDrag();
+  world?.cancel();
   openModal('復育指南', '<ul><li>百格板：輕觸或拖動來接通相連格子。可用 ＋／− 按鈕微調。</li>' +
     '<li>裝配台：按一張卡放入，再確認。答錯可改選。</li>' +
-    '<li>鍵盤：用方向鍵調整格數，數字 1–3 選卡，Tab 移動焦點，Enter 確認按鈕，Esc 暫停或繼續。</li></ul>', '關閉');
+    '<li>答對後，把海港裏的物件拖到光框。也可先輕觸物件，再輕觸光框。拖空地可轉動視角。</li>' +
+    '<li>鍵盤：用方向鍵調整百格板，數字 1–3 選卡。用 Tab 和 Enter 操作「拿起」和「放置」，Esc 暫停或繼續。</li></ul>', '關閉');
 }
 
 document.addEventListener('click', event => {
@@ -417,5 +552,6 @@ document.addEventListener('keydown', event => {
   }
 });
 
+setupHarbour();
 updateSound();
 render();
